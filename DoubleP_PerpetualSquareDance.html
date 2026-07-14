@@ -1,0 +1,1618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DoubleP Perpetual Square Dance</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:#0e1f1a; height:100%; }
+  #status {
+    position:absolute; top:14px; left:0; right:0; text-align:center;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    color:#f3efe0; font-size:14px; opacity:0.9; pointer-events:none;
+    letter-spacing:0.03em;
+  }
+  canvas { display:block; touch-action:none; }
+
+  /* Call-sequence dialog: toggled with Ctrl/Cmd-I, on by default. */
+  #callDialog {
+    position:absolute; top:14px; right:14px; width:280px;
+    background:rgba(14,31,26,0.88); border:1px solid #3a6b4e; border-radius:8px;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    color:#f3efe0; box-shadow:0 4px 18px rgba(0,0,0,0.4);
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  #callDialogHeader {
+    padding:10px 12px; font-size:15px; font-weight:600;
+    color:#f3efe0; border-bottom:1px solid #3a6b4e; letter-spacing:0.03em;
+  }
+  #callDialogHeader .hint {
+    display:block; font-size:10px; font-weight:400; color:#9fd8b0; opacity:0.75;
+    margin-top:2px; letter-spacing:0.02em;
+  }
+  #callList {
+    max-height:420px; overflow-y:auto; padding:4px 0;
+  }
+  #callList .callRow {
+    padding:6px 12px; font-size:12.5px; color:#cfe9d6;
+    border-left:3px solid transparent; letter-spacing:0.01em;
+  }
+  #callList .callRow.active {
+    background:rgba(159,216,176,0.16); border-left:3px solid #9fd8b0;
+    color:#f3efe0; font-weight:600;
+  }
+</style>
+</head>
+<body>
+<div id="status"></div>
+<div id="callDialog">
+  <div id="callDialogHeader">Square Dance<span class="hint">Ctrl/Cmd-I to hide &middot; scroll to zoom</span></div>
+  <div id="callList"></div>
+</div>
+<script src="three.min.js"></script>
+<script>
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0e1f1a);
+scene.fog = new THREE.Fog(0x0e1f1a, 14, 36);
+
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth/window.innerHeight, 0.1, 100);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const key = new THREE.DirectionalLight(0xfff2d8, 1.0);
+key.position.set(4, 10, 6);
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x8fffb0, 0.35);
+rim.position.set(-6, 4, -5);
+scene.add(rim);
+
+// Shared materials (appearance only, safe to reuse across every character)
+const skin = new THREE.MeshStandardMaterial({ color: 0x4f9a3a, roughness: 0.55 });
+const skinDark = new THREE.MeshStandardMaterial({ color: 0x3d7d2c, roughness: 0.6 });
+const white = new THREE.MeshStandardMaterial({ color: 0xf3efe0, roughness: 0.35 });
+const black = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.3 });
+const lipBoy = new THREE.MeshStandardMaterial({ color: 0xe8730a, roughness: 0.5 }); // orange
+const lipGirl = new THREE.MeshStandardMaterial({ color: 0xcc1f38, roughness: 0.4 });
+const lipDark = new THREE.MeshStandardMaterial({ color: 0x3a2a1e, roughness: 0.6 });
+const hair = new THREE.MeshStandardMaterial({ color: 0xa8172c, roughness: 0.45 });
+const petalPink = new THREE.MeshStandardMaterial({ color: 0xff6fa5, roughness: 0.45 });
+const flowerCenterMat = new THREE.MeshStandardMaterial({ color: 0xffce3d, roughness: 0.4 });
+
+// Floor materials: two-tone checker for the 4x4 dance floor
+const floorLight = new THREE.MeshStandardMaterial({ color: 0x1c4230, roughness: 0.85 });
+const floorDark = new THREE.MeshStandardMaterial({ color: 0x123322, roughness: 0.85 });
+const edgeMat = new THREE.LineBasicMaterial({ color: 0x6fae62 });
+
+function ellipsoid(rx, ry, rz, mat, seg) {
+  seg = seg || 32;
+  const geo = new THREE.SphereGeometry(1, seg, seg);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.scale.set(rx, ry, rz);
+  return mesh;
+}
+
+// Builds one independent character: its own geometry plus its own blink/
+// glance timer, so every instance animates on a different schedule.
+// isGirl swaps in a bust, ponytail, and red lips (vs. the boy's orange
+// lips). bandColorHex is the couple's assigned color, used for the chest
+// band (and the girl's matching bust wrap) so a couple reads as a matched
+// pair regardless of which dancer is the leader or follower.
+function buildPepe(isGirl, bandColorHex) {
+  const root = new THREE.Group();
+  const bandMat = new THREE.MeshStandardMaterial({ color: bandColorHex, roughness: 0.6 });
+
+  const body = ellipsoid(1.15, 1.45, 1.0, skin);
+  body.position.set(0, -1.35, 0);
+  root.add(body);
+
+  if (isGirl) {
+    [-1, 1].forEach(s => {
+      const breast = ellipsoid(0.3, 0.26, 0.3, bandMat, 20);
+      breast.position.set(s * 0.36, -0.6, 0.78);
+      root.add(breast);
+    });
+    const collar = ellipsoid(1.15, 0.65, 0.98, bandMat, 24);
+    collar.position.set(0, -0.75, 0);
+    root.add(collar);
+  } else {
+    const collar = ellipsoid(1.0, 0.35, 0.95, bandMat, 24);
+    collar.position.set(0, -0.55, 0);
+    root.add(collar);
+  }
+
+  [-1, 1].forEach(s => {
+    const shoulder = ellipsoid(0.55, 0.4, 0.75, skin, 24);
+    shoulder.position.set(s * 1.0, -0.75, 0);
+    root.add(shoulder);
+  });
+
+  const head = ellipsoid(1.15, 1.05, 1.05, skin);
+  head.position.set(0, 0.85, 0);
+  root.add(head);
+
+  [-1, 1].forEach(s => {
+    const cheek = ellipsoid(0.22, 0.2, 0.22, skin, 24);
+    cheek.position.set(s * 0.66, 0.32, 0.64);
+    root.add(cheek);
+  });
+
+  const eyelids = [];
+  const eyeGroups = [];
+  [-0.44, 0.44].forEach(x => {
+    const eyeX = x, eyeY = 1.18, eyeZ = 0.9;
+
+    const eyeGroup = new THREE.Group();
+    eyeGroup.position.set(eyeX, eyeY, eyeZ);
+    root.add(eyeGroup);
+
+    const eyeWhite = ellipsoid(0.4, 0.33, 0.28, white, 24);
+    eyeWhite.position.set(0, 0, -0.02);
+    eyeGroup.add(eyeWhite);
+
+    const pupil = ellipsoid(0.17, 0.18, 0.13, black, 16);
+    pupil.position.set(0, 0, 0.16);
+    eyeGroup.add(pupil);
+
+    eyeGroups.push(eyeGroup);
+
+    const lidSx = 0.46, lidSy = 0.38, lidSz = 0.32;
+
+    const upperLidGeo = new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    const upperLid = new THREE.Mesh(upperLidGeo, skin);
+    upperLid.scale.set(lidSx, lidSy, lidSz);
+    upperLid.position.set(eyeX, eyeY, eyeZ);
+    root.add(upperLid);
+
+    const lowerLidGeo = new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+    const lowerLid = new THREE.Mesh(lowerLidGeo, skin);
+    lowerLid.scale.set(lidSx, lidSy, lidSz);
+    lowerLid.position.set(eyeX, eyeY, eyeZ);
+    root.add(lowerLid);
+
+    const openAngle = 0.5;
+    upperLid.rotation.x = -openAngle;
+    lowerLid.rotation.x = openAngle;
+    eyelids.push({ upper: upperLid, lower: lowerLid, openAngle: openAngle });
+
+    const browPivot = new THREE.Group();
+    browPivot.position.set(x * 1.05, 1.58, 0.48);
+    root.add(browPivot);
+
+    const browFront = ellipsoid(0.5, 0.22, 0.36, skin, 24);
+    browFront.position.set(0, 0, 0.2);
+    browFront.rotation.z = x < 0 ? 0.0524 : -0.0524;
+    browPivot.add(browFront);
+
+    const browBack = ellipsoid(0.62, 0.44, 0.52, skin, 24);
+    browBack.position.set(0, 0.22, -0.42);
+    browPivot.add(browBack);
+  });
+
+  [-0.13, 0.13].forEach(x => {
+    const nostril = ellipsoid(0.045, 0.06, 0.045, skinDark, 12);
+    nostril.position.set(x, 0.64, 1.08);
+    root.add(nostril);
+  });
+
+  const lipMat = isGirl ? lipGirl : lipBoy;
+
+  const upperLip = ellipsoid(0.52, 0.13, 0.24, lipMat, 24);
+  upperLip.position.set(0, 0.38, 0.98);
+  root.add(upperLip);
+
+  const lowerLip = ellipsoid(0.52, 0.13, 0.24, lipMat, 24);
+  lowerLip.position.set(0, 0.22, 0.98);
+  root.add(lowerLip);
+
+  const mouthGap = ellipsoid(0.42, 0.05, 0.2, lipDark, 20);
+  mouthGap.position.set(0, 0.3, 0.94);
+  root.add(mouthGap);
+
+  if (isGirl) {
+    const hairTop = ellipsoid(0.7, 0.4, 0.62, hair, 20);
+    hairTop.position.set(0, 1.55, -0.15);
+    root.add(hairTop);
+
+    const ponytailSegments = [
+      { pos: [0.05, 1.5, -0.5], scale: [0.38, 0.3, 0.52] },
+      { pos: [0.1, 1.22, -0.85], scale: [0.34, 0.27, 0.48] },
+      { pos: [0.15, 0.92, -1.1], scale: [0.28, 0.23, 0.4] },
+      { pos: [0.18, 0.62, -1.28], scale: [0.2, 0.17, 0.3] }
+    ];
+    ponytailSegments.forEach(seg => {
+      const piece = ellipsoid(seg.scale[0], seg.scale[1], seg.scale[2], hair, 16);
+      piece.position.set(seg.pos[0], seg.pos[1], seg.pos[2]);
+      root.add(piece);
+    });
+
+    const rightBumpCenter = new THREE.Vector3(0.44 * 1.05, 1.58 + 0.22, 0.48 - 0.42);
+    const rightBumpScale = new THREE.Vector3(0.62, 0.44, 0.52);
+    const flowerDir = new THREE.Vector3(0.85, 0.4, 0.1).normalize();
+    const flowerSurfacePoint = new THREE.Vector3(
+      rightBumpCenter.x + flowerDir.x * rightBumpScale.x,
+      rightBumpCenter.y + flowerDir.y * rightBumpScale.y,
+      rightBumpCenter.z + flowerDir.z * rightBumpScale.z
+    );
+
+    const flowerGroup = new THREE.Group();
+    flowerGroup.position.copy(flowerSurfacePoint).addScaledVector(flowerDir, 0.1);
+    root.add(flowerGroup);
+    flowerGroup.lookAt(flowerGroup.position.clone().sub(flowerDir));
+
+    const outerPetals = 6;
+    for (let i = 0; i < outerPetals; i++) {
+      const angle = (i / outerPetals) * Math.PI * 2;
+      const petal = ellipsoid(0.15, 0.22, 0.03, petalPink, 12);
+      petal.position.set(Math.cos(angle) * 0.17, Math.sin(angle) * 0.17, 0.01 * i);
+      petal.rotation.z = angle;
+      flowerGroup.add(petal);
+    }
+    const innerPetals = 6;
+    for (let i = 0; i < innerPetals; i++) {
+      const angle = (i / innerPetals) * Math.PI * 2 + Math.PI / innerPetals;
+      const petal = ellipsoid(0.1, 0.15, 0.03, petalPink, 12);
+      petal.position.set(Math.cos(angle) * 0.08, Math.sin(angle) * 0.08, 0.03);
+      petal.rotation.z = angle;
+      flowerGroup.add(petal);
+    }
+    const flowerCenter = ellipsoid(0.06, 0.06, 0.04, flowerCenterMat, 12);
+    flowerCenter.position.set(0, 0, 0.05);
+    flowerGroup.add(flowerCenter);
+  }
+
+  // independent blink/glance state, randomized so instances desync
+  let blinkTimer = 0.6 + Math.random() * 4;
+  let blinking = false;
+  let blinkT = 0;
+  let lookAngle = 0;
+  let pupilMovedThisBlink = false;
+
+  function update(dt) {
+    if (!blinking) {
+      blinkTimer -= dt;
+      if (blinkTimer <= 0) { blinking = true; blinkT = 0; pupilMovedThisBlink = false; }
+      return;
+    }
+    blinkT += dt * 6.5;
+    let closeAmount;
+    if (blinkT < 1) {
+      closeAmount = blinkT;
+    } else if (blinkT < 1.8) {
+      closeAmount = 1;
+      if (!pupilMovedThisBlink) {
+        lookAngle = lookAngle === 0 ? (Math.random() < 0.5 ? -0.4 : 0.4) : 0;
+        eyeGroups.forEach(g => { g.rotation.y = lookAngle; });
+        pupilMovedThisBlink = true;
+      }
+    } else if (blinkT < 2.8) {
+      closeAmount = 1 - (blinkT - 1.8);
+    } else {
+      closeAmount = 0;
+      blinking = false;
+      blinkTimer = 1.5 + Math.random() * 4.5;
+    }
+    eyelids.forEach(pair => {
+      const a = pair.openAngle * (1 - closeAmount);
+      pair.upper.rotation.x = -a;
+      pair.lower.rotation.x = a;
+    });
+  }
+
+  return { root, update };
+}
+
+// --- 4x4 dance floor grid ---
+const GRID = 4;
+const cellSize = 3.0;
+const floorGroup = new THREE.Group();
+scene.add(floorGroup);
+
+function cellCenter(col, row) {
+  const half = (GRID - 1) / 2;
+  return { x: (col - half) * cellSize, z: (row - half) * cellSize };
+}
+
+for (let row = 0; row < GRID; row++) {
+  for (let col = 0; col < GRID; col++) {
+    const { x, z } = cellCenter(col, row);
+    const mat = (row + col) % 2 === 0 ? floorLight : floorDark;
+    const tile = new THREE.Mesh(new THREE.PlaneGeometry(cellSize - 0.06, cellSize - 0.06), mat);
+    tile.rotation.x = -Math.PI / 2;
+    tile.position.set(x, 0, z);
+    floorGroup.add(tile);
+
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(cellSize, 0.02, cellSize)),
+      edgeMat
+    );
+    edges.position.set(x, 0, z);
+    floorGroup.add(edges);
+  }
+}
+
+// --- 4 couples on the perimeter, facing inward ---
+// Each couple gets a unique band/bra color - chosen as contrasting accents
+// against the pepes' base green skin (#4f9a3a) - plus a Leader (boy) and a
+// Follower (girl).
+const COUPLE_COLOR = [0xe04a3a, 0xe5a93b, 0x5a2a60, 0xfff1e0]; // coral red, mustard gold, deep plum, warm cream
+const COUPLE_NAME = ['Couple 1', 'Couple 2', 'Couple 3', 'Couple 4'];
+
+// facingY is the world Y rotation that makes a character (whose default
+// pose faces local +z) face toward the center of the grid from its edge.
+// forward is that same direction as a unit vector in the XZ plane, used by
+// the dance-call subroutines to move a couple "inward" and back.
+// Cell order within each couple is [Leader slot, Follower slot]. North and
+// East are listed reversed (Follower slot first) compared to South and
+// West - this isn't arbitrary: without it, the 8 dancers going around the
+// full perimeter ring alternate boy/girl/boy/girl everywhere EXCEPT at the
+// North and East seams, where two boys (or two girls) end up ring-adjacent.
+// That breaks "corner" (the opposite-gender dancer in the next couple over)
+// for Allemande Left, which needs a clean alternating ring to give every
+// dancer exactly one unambiguous corner. Reversing these two couples' slot
+// order fixes the alternation without moving anyone's physical position.
+const couples = [
+  { cells: [{ col: 2, row: 0 }, { col: 1, row: 0 }], facingY: 0 },                 // North edge, facing +z (inward)
+  { cells: [{ col: 1, row: 3 }, { col: 2, row: 3 }], facingY: Math.PI },           // South edge, facing -z (inward)
+  { cells: [{ col: 0, row: 1 }, { col: 0, row: 2 }], facingY: Math.PI / 2 },       // West edge, facing +x (inward)
+  { cells: [{ col: 3, row: 2 }, { col: 3, row: 1 }], facingY: -Math.PI / 2 }       // East edge, facing -x (inward)
+];
+couples.forEach(c => {
+  c.forward = { x: Math.sin(c.facingY), z: Math.cos(c.facingY) };
+  // The couple's own midpoint (between its two home slots) - the pivot the
+  // dosado call orbits its two dancers around.
+  const p0 = cellCenter(c.cells[0].col, c.cells[0].row);
+  const p1 = cellCenter(c.cells[1].col, c.cells[1].row);
+  c.mid = { x: (p0.x + p1.x) / 2, z: (p0.z + p1.z) / 2 };
+
+  // Promenade geometry: this couple's shared bearing/distance from the
+  // grid's center, computed from the couple's own midpoint (not either
+  // individual dancer's home) - the pivot both partners share so they can
+  // move at the SAME angular position (side by side) instead of each
+  // dancer's own distinct bearing (which staggers them front-to-back
+  // along the path - see Circle Left/Right's per-individual approach).
+  c.promAngle = Math.atan2(c.mid.x, c.mid.z);
+  c.promRadius = Math.hypot(c.mid.x, c.mid.z);
+});
+
+const charScale = 0.55;
+// buildPepe's lowest point (the bottom of the torso ellipsoid) sits at local
+// y = -2.8 before scaling. Lifting the root by 2.8 * charScale puts that
+// lowest point exactly at floor level (y = 0) instead of sinking into it.
+const FOOT_LIFT = 2.8 * charScale;
+
+const dancers = []; // flat list of every character instance, for blink updates
+const coupleDancers = [[], [], [], []]; // grouped by couple, for the dance calls
+
+couples.forEach((couple, i) => {
+  const color = COUPLE_COLOR[i];
+  const name = COUPLE_NAME[i];
+
+  const roles = [
+    { isGirl: false, label: 'Leader' },
+    { isGirl: true, label: 'Follower' }
+  ];
+
+  roles.forEach((role, slot) => {
+    const cell = couple.cells[slot];
+    const { x, z } = cellCenter(cell.col, cell.row);
+
+    const dancer = buildPepe(role.isGirl, color);
+    dancer.root.scale.set(charScale, charScale, charScale);
+    dancer.root.rotation.y = couple.facingY;
+    floorGroup.add(dancer.root);
+
+    // home: the perimeter grid slot this dancer starts and ends every call
+    // at, in floor (x,z) coordinates plus the fixed floor-contact height,
+    // and the facing angle ("inward") it returns to between calls.
+    dancer.home = { x, y: FOOT_LIFT, z };
+    dancer.homeFacing = couple.facingY;
+    dancer.root.position.set(dancer.home.x, dancer.home.y, dancer.home.z);
+
+    // Dosado geometry: this dancer's bearing and distance from the
+    // couple's shared midpoint, used to orbit it around its partner.
+    const dx = dancer.home.x - couple.mid.x, dz = dancer.home.z - couple.mid.z;
+    dancer.doBaseAngle = Math.atan2(dx, dz);
+    dancer.doRadius = Math.hypot(dx, dz);
+
+    // Promenade / Right-and-Left-Grand geometry: this dancer's bearing and
+    // distance from the grid's center (not the couple's midpoint), used to
+    // walk it around the whole floor's perimeter. Every perimeter slot in
+    // this 4x4 grid happens to sit the same distance from center, so all 8
+    // dancers ride the same shared circle - each just starts at their own
+    // bearing.
+    dancer.promBaseAngle = Math.atan2(dancer.home.x, dancer.home.z);
+    dancer.promRadius = Math.hypot(dancer.home.x, dancer.home.z);
+
+    dancer.id = name + ' ' + role.label;
+    dancer.coupleIndex = i;
+    dancer.role = role.label; // 'Leader' or 'Follower'
+    dancers.push(dancer);
+    coupleDancers[i].push(dancer);
+  });
+});
+
+// --- Corner assignment for Allemande Left ---
+// Sort all 8 dancers by their bearing from the grid's center to get the
+// physical ring they stand in. With the North/East slot fix above, that
+// ring alternates boy/girl cleanly, so each dancer has exactly two ring
+// neighbors: their own partner (same couple), and their corner (the
+// opposite-gender dancer of the adjacent couple) - whichever neighbor
+// ISN'T their partner is the corner.
+const ring = dancers.slice().sort((a, b) => a.promBaseAngle - b.promBaseAngle);
+const RING_N = ring.length;
+ring.forEach((dancer, i) => {
+  const prev = ring[(i - 1 + RING_N) % RING_N];
+  const next = ring[(i + 1) % RING_N];
+  dancer.corner = (prev.coupleIndex === dancer.coupleIndex) ? next : prev;
+
+  // Allemande-left orbit geometry: this dancer's bearing/distance from the
+  // midpoint it shares with its corner - a third kind of pivot point,
+  // distinct from the couple's own midpoint (dosado) and the grid's center
+  // (circle/right-and-left-grand), one per corner-pair.
+  const midX = (dancer.home.x + dancer.corner.home.x) / 2;
+  const midZ = (dancer.home.z + dancer.corner.home.z) / 2;
+  dancer.allMid = { x: midX, z: midZ };
+  const dx = dancer.home.x - midX, dz = dancer.home.z - midZ;
+  dancer.allBaseAngle = Math.atan2(dx, dz);
+  dancer.allRadius = Math.hypot(dx, dz);
+});
+
+// --- Pass Thru geometry ---
+// Each dancer's forward and right vectors (fixed, from their own home
+// facing - a dancer's "right" is their forward direction rotated -90
+// degrees, the same convention used to work out which side of the shared
+// circle is "outward" for Promenade above).
+dancers.forEach(dancer => {
+  dancer.forwardVec = { x: Math.sin(dancer.homeFacing), z: Math.cos(dancer.homeFacing) };
+  dancer.rightVec = { x: Math.sin(dancer.homeFacing - Math.PI / 2), z: Math.cos(dancer.homeFacing - Math.PI / 2) };
+});
+// Pass Thru partner: the dancer directly opposite across the grid, on the
+// same straight lane this dancer is about to walk (same x, opposite z for
+// North/South dancers who walk along z; same z, opposite x for East/West
+// dancers who walk along x) - the only other dancer a given dancer would
+// ever walk straight into on this grid. Only check the axis this dancer
+// actually travels along (movesAlongZ, from its own forward vector) -
+// checking both axes unconditionally would also match a dancer's OWN
+// partner (same edge, opposite-signed x, same z) as a false positive,
+// since that happens to satisfy the "same z, opposite x" shape too even
+// though they're only 3 units apart, not across the square.
+dancers.forEach(dancer => {
+  const movesAlongZ = Math.abs(dancer.forwardVec.x) < 1e-6;
+  dancer.passPartner = dancers.find(other => other !== dancer && (
+    movesAlongZ
+      ? (Math.abs(other.home.x - dancer.home.x) < 1e-6 && Math.abs(other.home.z + dancer.home.z) < 1e-6)
+      : (Math.abs(other.home.z - dancer.home.z) < 1e-6 && Math.abs(other.home.x + dancer.home.x) < 1e-6)
+  ));
+  const p = dancer.passPartner;
+  dancer.passDist = Math.hypot(p.home.x - dancer.home.x, p.home.z - dancer.home.z);
+});
+
+// --- Half Sashay geometry ---
+// Which side of the couple's own facing direction each dancer stands on -
+// "right" and "left" measured relative to the couple's shared facing
+// direction (not compass directions, which differ per couple) - a dancer
+// is "right" if its offset from the couple's midpoint points the same way
+// as its own rightVec. Computed rather than assumed, but it works out to
+// Follower = right / Leader = left for all four couples on this grid,
+// matching the traditional convention Half Sashay's description calls out.
+couples.forEach((couple, i) => {
+  const [d0, d1] = coupleDancers[i];
+  const dx = d0.home.x - couple.mid.x, dz = d0.home.z - couple.mid.z;
+  const dot = dx * d0.rightVec.x + dz * d0.rightVec.z;
+  if (dot > 0) { d0.sashaySide = 'right'; d1.sashaySide = 'left'; }
+  else { d0.sashaySide = 'left'; d1.sashaySide = 'right'; }
+});
+
+// =====================================================================
+// MODULAR DANCE CALLS
+//
+// Each call is a self-contained subroutine: given a couple (or, for
+// promenade / right-and-left-grand, everybody at once) and a position in
+// beat-time, it returns where the relevant dancers should be. The
+// scheduler (PROGRAM, below) hands off to one call for a stretch of beats;
+// whoever isn't involved just stands at home.
+//
+// Implemented so far:
+//   - forwardAndBack   (one couple at a time: 3 steps in, pause, 3 steps
+//                       back - 8 beats)
+//   - dosado           (one couple at a time: orbit the couple's shared
+//                       midpoint a full turn, with a cosine-blended facing
+//                       offset so the pair genuinely goes face-partner ->
+//                       pass -> back-to-back -> pass -> face-partner, then
+//                       snaps back to the inward "ready" facing - 8 beats)
+//   - allemandeLeft    (all 8 dancers at once, each with its own corner -
+//                       see the ring/corner assignment above: turn to face
+//                       the corner, orbit the shared midpoint one full turn
+//                       while continuously facing the corner - no pass-
+//                       through, since hands stay joined the whole way,
+//                       unlike dosado - turn back to ready - 8 beats)
+//   - allemandeRight   (the traditional companion to allemandeLeft: same
+//                       shape, but with your PARTNER instead of your
+//                       corner - reuses the couple's own shared midpoint,
+//                       the same pivot dosado orbits - and turns the
+//                       opposite rotational sense, standing in for "right"
+//                       hand vs "left" hand - 8 beats)
+//   - circleLeftRight  (all 8 dancers at once: turn to face the direction of
+//                       travel, walk the whole group all the way around the
+//                       floor's perimeter as one big circle - hands joined
+//                       in spirit, but each dancer just rides their own
+//                       fixed bearing/radius from center - turn back to
+//                       ready - 16 beats. Run once each direction. NOTE:
+//                       this was originally (mis)named "promenade" - it's
+//                       actually Circle Left/Right. True Promenade is a
+//                       couples-side-by-side figure and is implemented
+//                       separately, below.)
+//   - promenade        (all 4 couples at once, one direction only (CCW,
+//                       the real thing never runs both ways): couples
+//                       ride the shared circle TOGETHER, at the same
+//                       angular position but on two adjacent radii - the
+//                       Follower on the outer/right lane, skater's
+//                       position - so they travel side by side instead of
+//                       staggered front-to-back like Circle Left/Right - 16
+//                       beats.)
+//   - passThru         (one opposite-couple axis at a time - North/South,
+//                       then East/West, same as a caller saying "Heads
+//                       Pass Thru" / "Sides Pass Thru" one at a time, never
+//                       both together: those two dancers walk straight
+//                       toward each other, nudge right to clear shoulders
+//                       at the crossing point, continue a bit past, then
+//                       - since this demo needs to end back at home like
+//                       every other call here - retrace the same path
+//                       back. Real Pass Thru is one-way; this is a "there
+//                       and back" stand-in for that, the same simplifying
+//                       trick forwardAndBack's own call already uses - 8
+//                       beats each, 2 slots.)
+//   - rightAndLeftGrand (all 8 dancers at once, on that same shared circle:
+//                       Leaders go one way, Followers go the other, so
+//                       everybody weaves past dancer after dancer all the
+//                       way around. No arms on these characters, so a
+//                       "hand offer" is stood in for by a small alternating
+//                       shoulder/body twist - right, then left, then right
+//                       - timed to each step, in the direction that hand
+//                       would be extending - 16 beats.)
+// =====================================================================
+
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+// A step is "about a third of a square" - one grid cell edge divided into
+// the 3 walking steps of a forward-and-back call.
+const STEP = cellSize / 3;
+const BOB_HEIGHT = 0.14 * charScale; // little footstep bounce while walking
+
+// forwardAndBack(localBeat): localBeat runs 0 -> 8 across this couple's
+// 8-beat slot. Returns { dist, bob } - how far along the couple's forward
+// vector to stand (0..3 steps), and a 0..1 footstep bounce for the
+// currently-moving step. Segment map (1 beat each):
+//   0,1,2  -> walk forward, one step per beat (reaches full extension
+//             exactly on beat 3, the downbeat)
+//   3      -> pause, held at the front
+//   4,5,6  -> walk back, one step per beat (reaches home exactly on
+//             beat 7, the downbeat)
+//   7      -> pause, held at home (settling beat before the next couple)
+function forwardAndBack(localBeat, step) {
+  if (step === undefined) step = STEP;
+  const seg = Math.min(7, Math.floor(localBeat));
+  const t = localBeat - seg;
+  const et = easeInOut(t);
+
+  if (seg <= 2) {
+    return { dist: (seg + et) * step, bob: Math.sin(Math.PI * et) };
+  } else if (seg === 3) {
+    return { dist: 3 * step, bob: 0 };
+  } else if (seg <= 6) {
+    const backSeg = seg - 4;
+    return { dist: (3 - (backSeg + et)) * step, bob: Math.sin(Math.PI * et) };
+  } else {
+    return { dist: 0, bob: 0 };
+  }
+}
+
+// applyForwardAndBack: takes an array of couple indices (e.g. [0] for a
+// single couple, [0,1] for Heads, [1,3] for Sides, [0,1,2,3] for all four)
+// - whichever couples are in the list do their forward-and-back together,
+// in lockstep, on the same beat count; any couple NOT in the list just
+// rests at home. This is the "grouping" hook a future call-notation could
+// target: the call itself doesn't care how the group was chosen, only
+// which couples are in it.
+//
+// FB_STEP is half of STEP: with couple-by-couple sequencing this call used
+// the full 3-step "about a third of a square" distance safely, since only
+// one couple was ever moving. Now that any number of couples can move
+// forward at once, full-distance couples from adjacent edges land right on
+// top of each other at the inner corners of the floor (confirmed by
+// simulation: couples collide dead-on at full STEP, comfortably clear at
+// half). Halving keeps every couple's own forward-and-back shape the same,
+// just over a shorter walk.
+const FB_STEP = STEP / 2;
+
+function applyForwardAndBack(coupleIndices, localBeat) {
+  const active = new Set(coupleIndices);
+  for (let i = 0; i < 4; i++) {
+    if (!active.has(i)) { restAtHome(i); continue; }
+    const couple = couples[i];
+    const { dist, bob } = forwardAndBack(localBeat, FB_STEP);
+    coupleDancers[i].forEach(dancer => {
+      dancer.root.position.x = dancer.home.x + couple.forward.x * dist;
+      dancer.root.position.z = dancer.home.z + couple.forward.z * dist;
+      dancer.root.position.y = dancer.home.y + bob * BOB_HEIGHT;
+      dancer.root.rotation.y = dancer.homeFacing;
+    });
+  }
+}
+
+// angleLerpShort: interpolate from angle a to angle b along whichever
+// rotational direction is shorter, instead of always sweeping the "long
+// way around" through 0. Used for every call's turn-in/turn-out pivots.
+function angleLerpShort(a, b, t) {
+  const d = Math.atan2(Math.sin(b - a), Math.cos(b - a)); // shortest signed delta, in (-pi, pi]
+  return a + d * t;
+}
+
+// applyDosado: three phases inside the couple's 8-beat slot, so the figure
+// has a clear wind-up and wind-down instead of snapping straight into (and
+// out of) the circling motion.
+//   beat 0 -> 1  turn-in: pivot in place from the ready/inward facing to
+//                facing the partner - the "about to approach" setup
+//   beat 1 -> 7  the do-si-do circle: each dancer orbits the couple's
+//                shared midpoint at its own fixed radius, in 6 walking
+//                steps of 60 degrees each (one per beat). Because the two
+//                dancers' home bearings are exactly opposite (they sit on
+//                either side of the midpoint), they stay diametrically
+//                opposite each other the whole way around. A fixed facing
+//                offset from the orbit angle would have them either
+//                facing each other the *entire* time or apart the entire
+//                time, so the facing offset itself is blended across the
+//                turn with a cosine curve, swinging from pi (facing
+//                straight at the midpoint - your partner) down to 0
+//                (facing straight away from it) and back to pi:
+//                  sweep 0    - facing the partner (approach)
+//                  sweep 90   - passing, facing off to the side ("pass
+//                               right shoulders")
+//                  sweep 180  - swapped sides, each facing away from the
+//                               midpoint - literally back to back
+//                  sweep 270  - passing again heading back ("pass left
+//                               shoulders")
+//                  sweep 360  - home, facing the partner again
+//   beat 7 -> 8  turn-out: pivot in place from facing the partner back to
+//                the ready/inward facing - settled and ready for whatever
+//                call comes next
+//
+// Same grouping hook as applyForwardAndBack: takes an array of couple
+// indices, so this one call handles a single couple, Heads, Sides, or all
+// four - every couple in the list dosados simultaneously, each around its
+// own midpoint, with no interaction between couples needed (each stays
+// within its own local area the whole figure).
+function applyDosado(coupleIndices, localBeat) {
+  const active = new Set(coupleIndices);
+  for (let i = 0; i < 4; i++) {
+    if (!active.has(i)) { restAtHome(i); continue; }
+    const couple = couples[i];
+    coupleDancers[i].forEach(dancer => {
+      const facePartnerAngle = dancer.doBaseAngle + Math.PI;
+
+      if (localBeat < 1) {
+        const et = easeInOut(localBeat);
+        dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+        dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, facePartnerAngle, et);
+      } else if (localBeat < 7) {
+        const segBeat = localBeat - 1;
+        const seg = Math.min(5, Math.floor(segBeat));
+        const t = segBeat - seg;
+        const et = easeInOut(t);
+        const sweep = (seg + et) * (Math.PI * 2 / 6);
+        const angle = dancer.doBaseAngle + sweep;
+        const facingOffset = Math.PI * (1 + Math.cos(sweep)) / 2;
+        dancer.root.position.x = couple.mid.x + dancer.doRadius * Math.sin(angle);
+        dancer.root.position.z = couple.mid.z + dancer.doRadius * Math.cos(angle);
+        dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+        dancer.root.rotation.y = angle + facingOffset;
+      } else {
+        const et = easeInOut(localBeat - 7);
+        dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+        dancer.root.rotation.y = angleLerpShort(facePartnerAngle, dancer.homeFacing, et);
+      }
+    });
+  }
+}
+
+function restAtHome(coupleIdx) {
+  coupleDancers[coupleIdx].forEach(dancer => {
+    dancer.root.position.set(dancer.home.x, dancer.home.y, dancer.home.z);
+    dancer.root.rotation.y = dancer.homeFacing;
+  });
+}
+
+// applyAllemandeLeft: all 8 dancers at once, each orbiting the midpoint it
+// shares with its own corner (dancer.allMid/allBaseAngle/allRadius,
+// precomputed above from the ring/corner assignment). Structurally this
+// reuses dosado's "orbit a shared midpoint" shape, but simpler: since
+// hands stay joined the whole way (no passing shoulders, no swapping to
+// back-to-back), facing just stays locked on the corner - i.e. on the
+// midpoint - for the entire orbit, rather than dosado's cosine-blended
+// face/pass/back-to-back/pass/face sequence.
+//   beat 0 -> 1   turn-in: pivot from the ready/inward facing to face the
+//                 corner
+//   beat 1 -> 7   the turn: orbit the shared midpoint one full 360 degrees,
+//                 6 steps of 60 degrees each, always facing the midpoint.
+//                 A small constant twist stands in for "left hand joined"
+//                 (the mirror image of right-and-left-grand's alternating
+//                 hand-offer twist - this one never alternates, since it's
+//                 always the left hand)
+//   beat 7 -> 8   turn-out: pivot back to the ready/inward facing, hands
+//                 released
+const ALL_TURN_BEATS = 1;
+const ALL_ORBIT_BEATS = 6;
+const ALL_ORBIT_STEPS = 6;
+const ALL_TOTAL_BEATS = ALL_TURN_BEATS * 2 + ALL_ORBIT_BEATS; // 8
+const LEFT_HAND_TWIST = THREE.MathUtils.degToRad(15);
+
+function applyAllemandeLeft(localBeat) {
+  dancers.forEach(dancer => {
+    const faceCornerAngle = dancer.allBaseAngle + Math.PI;
+
+    if (localBeat < ALL_TURN_BEATS) {
+      const et = easeInOut(localBeat / ALL_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, faceCornerAngle, et);
+    } else if (localBeat < ALL_TURN_BEATS + ALL_ORBIT_BEATS) {
+      const segBeat = localBeat - ALL_TURN_BEATS;
+      const seg = Math.min(ALL_ORBIT_STEPS - 1, Math.floor(segBeat));
+      const t = segBeat - seg;
+      const et = easeInOut(t);
+      const sweep = (seg + et) * (Math.PI * 2 / ALL_ORBIT_STEPS);
+      const angle = dancer.allBaseAngle + sweep;
+      const twist = LEFT_HAND_TWIST * Math.sin(Math.PI * t);
+      dancer.root.position.x = dancer.allMid.x + dancer.allRadius * Math.sin(angle);
+      dancer.root.position.z = dancer.allMid.z + dancer.allRadius * Math.cos(angle);
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+      dancer.root.rotation.y = angle + Math.PI + twist;
+    } else {
+      const et = easeInOut((localBeat - ALL_TURN_BEATS - ALL_ORBIT_BEATS) / ALL_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(faceCornerAngle, dancer.homeFacing, et);
+    }
+  });
+}
+
+// applyAllemandeRight: the traditional companion call to Allemande Left -
+// "allemande right your partner, allemande left your corner." Structurally
+// identical to applyAllemandeLeft (turn-in / orbit a shared midpoint while
+// continuously facing your partner, hands joined the whole way / turn-
+// out), but pivots around the couple's OWN shared midpoint (dosado's
+// doBaseAngle/doRadius) instead of the corner-pair midpoint, and sweeps
+// the opposite rotational sense - standing in for "right hand" vs "left
+// hand" the same way the two Allemandes are opposite in real square
+// dancing.
+const ALLR_TURN_BEATS = 1;
+const ALLR_ORBIT_BEATS = 6;
+const ALLR_ORBIT_STEPS = 6;
+const ALLR_TOTAL_BEATS = ALLR_TURN_BEATS * 2 + ALLR_ORBIT_BEATS; // 8
+const RIGHT_HAND_TWIST = THREE.MathUtils.degToRad(15);
+
+function applyAllemandeRight(localBeat) {
+  dancers.forEach(dancer => {
+    const facePartnerAngle = dancer.doBaseAngle + Math.PI;
+    const mid = couples[dancer.coupleIndex].mid;
+
+    if (localBeat < ALLR_TURN_BEATS) {
+      const et = easeInOut(localBeat / ALLR_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, facePartnerAngle, et);
+    } else if (localBeat < ALLR_TURN_BEATS + ALLR_ORBIT_BEATS) {
+      const segBeat = localBeat - ALLR_TURN_BEATS;
+      const seg = Math.min(ALLR_ORBIT_STEPS - 1, Math.floor(segBeat));
+      const t = segBeat - seg;
+      const et = easeInOut(t);
+      const sweep = (seg + et) * (Math.PI * 2 / ALLR_ORBIT_STEPS);
+      const angle = dancer.doBaseAngle - sweep; // opposite rotational sense from Allemande Left
+      const twist = RIGHT_HAND_TWIST * Math.sin(Math.PI * t);
+      dancer.root.position.x = mid.x + dancer.doRadius * Math.sin(angle);
+      dancer.root.position.z = mid.z + dancer.doRadius * Math.cos(angle);
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+      dancer.root.rotation.y = angle + Math.PI - twist;
+    } else {
+      const et = easeInOut((localBeat - ALLR_TURN_BEATS - ALLR_ORBIT_BEATS) / ALLR_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(facePartnerAngle, dancer.homeFacing, et);
+    }
+  });
+}
+
+// applyCircleLeftRight: all 8 dancers at once, each orbiting the grid's own
+// center (not their couple's midpoint) at their own fixed radius/bearing.
+// Kept simple on purpose - no hand-holding geometry, no leader/follower
+// asymmetry in the motion itself. Since a couple's two dancers keep their
+// own distinct starting bearing throughout, they naturally stay side by
+// side the whole way around without any extra staggering logic.
+// (This call used to be named/labeled "promenade" - it's actually Circle
+// Left/Right. Renamed to make room for a real Promenade, below.)
+//   beat 0 -> 2    turn-in: pivot from the ready/inward facing to face the
+//                  direction of travel (the "step off together" moment)
+//   beat 2 -> 14   the walk: one full lap of the floor's perimeter, 12
+//                  steps of 30 degrees each (one every beat)
+//   beat 14 -> 16  turn-out: pivot back to the ready/inward facing
+const CIRCLE_TURN_BEATS = 2;
+const CIRCLE_WALK_BEATS = 12;
+const CIRCLE_WALK_STEPS = 12;
+const CIRCLE_TOTAL_BEATS = CIRCLE_TURN_BEATS * 2 + CIRCLE_WALK_BEATS; // 16
+
+function applyCircleLeftRight(dir, localBeat) {
+  dancers.forEach(dancer => {
+    const travelFacing = dancer.promBaseAngle + dir * (Math.PI / 2);
+
+    if (localBeat < CIRCLE_TURN_BEATS) {
+      const et = easeInOut(localBeat / CIRCLE_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, travelFacing, et);
+    } else if (localBeat < CIRCLE_TURN_BEATS + CIRCLE_WALK_BEATS) {
+      const segBeat = localBeat - CIRCLE_TURN_BEATS;
+      const seg = Math.min(CIRCLE_WALK_STEPS - 1, Math.floor(segBeat));
+      const t = segBeat - seg;
+      const et = easeInOut(t);
+      const sweep = (seg + et) * (Math.PI * 2 / CIRCLE_WALK_STEPS);
+      const angle = dancer.promBaseAngle + dir * sweep;
+      dancer.root.position.x = dancer.promRadius * Math.sin(angle);
+      dancer.root.position.z = dancer.promRadius * Math.cos(angle);
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+      dancer.root.rotation.y = angle + dir * (Math.PI / 2);
+    } else {
+      const et = easeInOut((localBeat - CIRCLE_TURN_BEATS - CIRCLE_WALK_BEATS) / CIRCLE_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(travelFacing, dancer.homeFacing, et);
+    }
+  });
+}
+
+// applyPromenade: the real Promenade - couples walk side by side (skater's
+// position, Follower on the Leader's right), not each dancer on their own
+// separate bearing. On a circle, two points at the SAME angle but
+// different radii sit exactly perpendicular to the direction of travel
+// from each other - i.e. side by side - so this reuses the "lane" trick
+// from Right and Left Grand (a radius offset), just with both dancers of
+// a couple riding together in the SAME direction (sharing the couple's own
+// promAngle/promRadius, set up above) instead of each having their own
+// individual bearing, which is what made Circle Left/Right stagger
+// couples front-to-back along the path instead of side-by-side.
+//
+// Always counterclockwise - real Promenade only ever runs one way. Checked
+// against this file's own angle convention: increasing angle here keeps
+// the center on the dancers' LEFT, matching the standard real-world
+// convention (same as a running track, where the infield stays on a
+// counterclockwise runner's left) - and outward (larger radius) works out
+// to be the RIGHT side of that direction of travel, which is why Followers
+// ride the outer lane below.
+//
+// Unlike every other call so far, a dancer's own actual home position
+// does NOT sit on the shared couple-formation path (their home reflects
+// their own individual bearing, which is what Circle Left/Right uses) - so
+// turn-in/turn-out here blend POSITION as well as facing, easing from home
+// into the formation's start point and back, instead of holding position
+// at home during the turn and only blending facing.
+//   beat 0 -> 2    turn-in: ease position from home to the formation start
+//                  point, and facing from ready/inward to the direction of
+//                  travel
+//   beat 2 -> 14   the walk: one full CCW lap of the shared circle, 12
+//                  steps of 30 degrees each
+//   beat 14 -> 16  turn-out: ease back to home position and facing
+const PROM_TURN_BEATS = 2;
+const PROM_WALK_BEATS = 12;
+const PROM_WALK_STEPS = 12;
+const PROM_TOTAL_BEATS = PROM_TURN_BEATS * 2 + PROM_WALK_BEATS; // 16
+const PROM_SIDE_GAP = 2.0; // lane separation between Leader and Follower - the linear ease from
+// home into the shared-lane path passes closer than this gap for a moment during turn-in/out
+// (the two dancers' home-to-formation paths aren't parallel), so this was picked by simulating
+// that transition and making sure the minimum separation throughout stays comfortably clear of
+// the characters' own body width, not just the steady walking gap.
+
+function applyPromenade(localBeat) {
+  dancers.forEach(dancer => {
+    const couple = couples[dancer.coupleIndex];
+    const laneRadius = couple.promRadius + (dancer.role === 'Follower' ? PROM_SIDE_GAP / 2 : -PROM_SIDE_GAP / 2);
+    const travelFacing = couple.promAngle + Math.PI / 2; // always CCW
+
+    if (localBeat < PROM_TURN_BEATS) {
+      const et = easeInOut(localBeat / PROM_TURN_BEATS);
+      const startX = laneRadius * Math.sin(couple.promAngle), startZ = laneRadius * Math.cos(couple.promAngle);
+      dancer.root.position.x = dancer.home.x + (startX - dancer.home.x) * et;
+      dancer.root.position.z = dancer.home.z + (startZ - dancer.home.z) * et;
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4;
+      dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, travelFacing, et);
+    } else if (localBeat < PROM_TURN_BEATS + PROM_WALK_BEATS) {
+      const segBeat = localBeat - PROM_TURN_BEATS;
+      const seg = Math.min(PROM_WALK_STEPS - 1, Math.floor(segBeat));
+      const t = segBeat - seg;
+      const et = easeInOut(t);
+      const sweep = (seg + et) * (Math.PI * 2 / PROM_WALK_STEPS);
+      const angle = couple.promAngle + sweep;
+      dancer.root.position.x = laneRadius * Math.sin(angle);
+      dancer.root.position.z = laneRadius * Math.cos(angle);
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+      dancer.root.rotation.y = angle + Math.PI / 2;
+    } else {
+      const et = easeInOut((localBeat - PROM_TURN_BEATS - PROM_WALK_BEATS) / PROM_TURN_BEATS);
+      const endX = laneRadius * Math.sin(couple.promAngle), endZ = laneRadius * Math.cos(couple.promAngle);
+      dancer.root.position.x = endX + (dancer.home.x - endX) * et;
+      dancer.root.position.z = endZ + (dancer.home.z - endZ) * et;
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4;
+      dancer.root.rotation.y = angleLerpShort(travelFacing, dancer.homeFacing, et);
+    }
+  });
+}
+
+// applyRightAndLeftGrand: same shared circle and same three-phase shape as
+// Circle Left/Right (turn-in / walk / turn-out), but Leaders and Followers travel
+// in OPPOSITE directions around it, so every dancer weaves past a stream
+// of oncoming dancers instead of the whole group moving together. That's
+// the actual defining feature of a right-and-left-grand versus a
+// promenade.
+//
+// No arms have been added to these characters (that stayed an isolated
+// experiment in pepe_ArmTest.html), so "extend your right hand, pull by,
+// extend your left hand" is stood in for with a small alternating yaw
+// twist layered on top of the walking-forward facing - the character
+// leans its shoulders toward the side it would be offering a hand, first
+// right, then left, alternating every step. The twist always eases back to
+// zero at each step boundary (sin(pi*et) is 0 at both et=0 and et=1), so it
+// never breaks the continuity of the base walking facing.
+//
+// Collision avoidance, take 1 (superseded below): with everybody on one
+// shared-radius circle, a Leader and a Follower moving toward each other
+// are on a direct collision course. The first fix rode Leaders on a
+// permanently larger radius and Followers on a permanently smaller one -
+// two concentric rings, well separated, each dancer locked to one ring for
+// the whole walk. That solved collisions, but it doesn't actually read as
+// a weave - real dancers alternate which side they pass on (right hand,
+// then left, then right...), swapping ahead/behind of the ring's "average"
+// radius as they meet each new oncoming dancer, not riding a fixed lane
+// the whole time.
+//
+// Take 2: the radial offset itself now oscillates - dancer.role still
+// decides which side it starts on, but a continuous cosine wave
+// (RLG_WEAVE_PERIOD beats per full swing) flips a dancer between the outer
+// and inner side of the shared radius every step and a half or so, and
+// Leaders/Followers always sit on OPPOSITE sides of that wave at any given
+// instant (their formulas share the same wave, just negated), so whichever
+// two dancers are actually passing each other are always on opposite
+// sides, never the same one. This does mean the offset briefly passes
+// through zero as it swaps sides (any continuous alternation has to cross
+// zero to change sign) - RLG_WEAVE_PHASE was found by numerically scanning
+// phase/period combinations for the one that keeps every Leader-Follower
+// pass as far apart as possible at all times, landing on a minimum
+// separation (~0.6 units) matching the old fixed-ring version, while now
+// actually alternating sides as they pass.
+const RLG_TURN_BEATS = 2;
+const RLG_WALK_BEATS = 12;
+const RLG_WALK_STEPS = 12;
+const RLG_TOTAL_BEATS = RLG_TURN_BEATS * 2 + RLG_WALK_BEATS; // 16
+const HAND_OFFER_TWIST = THREE.MathUtils.degToRad(25);
+const RLG_PASS_OFFSET = 1.6; // radial swing amplitude - exaggerated on purpose
+const RLG_RAMP_FRAC = 0.15; // fraction of the walk spent ramping in/out at each end
+const RLG_WEAVE_PERIOD = 3;  // beats per full inner/outer swing - tuned via simulation
+const RLG_WEAVE_PHASE = 2.0; // radians - tuned via simulation to maximize minimum pass distance
+
+function passEnvelopeTrapezoid(walkProgress) {
+  if (walkProgress < RLG_RAMP_FRAC) return easeInOut(walkProgress / RLG_RAMP_FRAC);
+  if (walkProgress > 1 - RLG_RAMP_FRAC) return easeInOut((1 - walkProgress) / RLG_RAMP_FRAC);
+  return 1;
+}
+
+function applyRightAndLeftGrand(localBeat) {
+  dancers.forEach(dancer => {
+    // Leaders and Followers travel opposite ways around the shared circle -
+    // that's the weave.
+    const dir = dancer.role === 'Leader' ? 1 : -1;
+    const travelFacing = dancer.promBaseAngle + dir * (Math.PI / 2);
+
+    if (localBeat < RLG_TURN_BEATS) {
+      const et = easeInOut(localBeat / RLG_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, travelFacing, et);
+    } else if (localBeat < RLG_TURN_BEATS + RLG_WALK_BEATS) {
+      const segBeat = localBeat - RLG_TURN_BEATS;
+      const seg = Math.min(RLG_WALK_STEPS - 1, Math.floor(segBeat));
+      const t = segBeat - seg;
+      const et = easeInOut(t);
+      const sweep = (seg + et) * (Math.PI * 2 / RLG_WALK_STEPS);
+      const angle = dancer.promBaseAngle + dir * sweep;
+
+      // Alternate "right hand" / "left hand" every step, peaking mid-step
+      // and returning to zero right at the step boundary.
+      const offerSign = (seg % 2 === 0) ? 1 : -1;
+      const offerTwist = offerSign * HAND_OFFER_TWIST * Math.sin(Math.PI * et);
+
+      // Pass-clear radius: quick ramp up, full swing amplitude for almost
+      // the whole walk, quick ramp back down - and now an actual weave:
+      // "weave" oscillates smoothly between +1/-1 as a shared clock for
+      // every dancer, and dir flips its sign for Followers, so at any
+      // instant a Leader and the Follower it's passing are always pushed
+      // to opposite sides of the shared radius (one out, one in), and
+      // which side each is on keeps swapping across the walk.
+      const walkProgress = segBeat / RLG_WALK_BEATS;
+      const passEnvelope = passEnvelopeTrapezoid(walkProgress);
+      const weave = Math.cos(2 * Math.PI * segBeat / RLG_WEAVE_PERIOD + RLG_WEAVE_PHASE);
+      const radius = dancer.promRadius + dir * weave * RLG_PASS_OFFSET * passEnvelope;
+
+      dancer.root.position.x = radius * Math.sin(angle);
+      dancer.root.position.z = radius * Math.cos(angle);
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+      dancer.root.rotation.y = angle + dir * (Math.PI / 2) + offerTwist;
+    } else {
+      const et = easeInOut((localBeat - RLG_TURN_BEATS - RLG_WALK_BEATS) / RLG_TURN_BEATS);
+      dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+      dancer.root.rotation.y = angleLerpShort(travelFacing, dancer.homeFacing, et);
+    }
+  });
+}
+
+// applyPassThru: the real call, accurately - two opposite dancers (North
+// vs South, and East vs West, one axis at a time - see dancer.passPartner/
+// passDist above) start directly facing each other, walk straight forward
+// passing right shoulders, and finish standing in the EXACT spot the other
+// dancer started from, never changing the direction they're facing the
+// whole way across - so having crossed to the far side still facing their
+// original direction, they end up facing out, back to back with the
+// dancer they just passed. That's phase 1 below, and it's a full, faithful
+// pass all the way across - no shortcuts.
+//
+// What happens after that is a demo-only concession: a real caller would
+// follow this with another call (their own note: "they need to execute a
+// turn"), but every other call in this file starts and ends at each
+// dancer's fixed home spot so PROGRAM can loop forever, and Pass Thru
+// swapping two couples' positions permanently would mean updating
+// dancer.home itself - which every OTHER call's geometry (dosado's
+// midpoint, the corner assignment, promAngle, etc.) is precomputed from
+// and assumes never changes. Rather than take that on, phases 2-4 turn
+// in place to face back toward the square, walk home the same way
+// (passing right shoulders again), and turn back to ready - so the couples
+// land back where every other call expects them, with phase 1 alone
+// carrying the real call's exact mechanics.
+//
+// "Pass right shoulders": dancer.rightVec (fixed, from homeFacing) is used
+// as the nudge direction going out; coming back, facing has turned 180
+// degrees, so "own right" is now the opposite world-space direction -
+// literally -rightVec. A bump, centered on the halfway point of the walk
+// (where the two dancers are exactly alongside each other), nudges each
+// dancer toward their own right only while they're near that crossing
+// point, clearing them, then straightens back out - once on the way out,
+// once on the way back.
+//
+// Only one axis moves at a time (axis is 'NS' or 'EW') - matching how this
+// call is actually danced (a caller says "Heads Pass Thru" or "Sides Pass
+// Thru", never both pairs at once). That also sidesteps a real bug found
+// by simulating all 8 at once: a North/South dancer's straight lane and an
+// East/West dancer's straight lane cross each other well off to the side
+// of the grid, at a point neither dancer's own pass-partner bump knows to
+// guard against, since both axes were on the identical beat-synced
+// schedule and arrived there simultaneously. Separate slots remove the
+// collision entirely instead of patching around it.
+const PASS_CROSS_STEPS = 5; // steps to walk the full gap, each way
+const PASS_TURN_BEATS = 1;  // beat to pivot in place at each end
+const PASS_TOTAL_BEATS = PASS_CROSS_STEPS * 2 + PASS_TURN_BEATS * 2; // 12
+// PASS_SIDE_OFFSET/PASS_BUMP_WIDTH: even with only one axis moving at a time, the two
+// couples on that axis both nudge toward the shared centerline as they clear their own
+// partner (each stepping to their own right), which brings each couple's INNER dancer
+// close to the OTHER couple's inner dancer too - not just the two designated partners.
+// These two numbers were found by scanning for the combination that keeps every dancer on
+// the axis comfortably clear of every other one (not just their own partner) at all times.
+const PASS_SIDE_OFFSET = 0.75; // how far to nudge right while passing
+const PASS_BUMP_WIDTH = 2.4;   // how many units of travel the nudge ramps over on each side
+
+// walkStraight: dist eases from 0 to totalDist over `steps` beats, one
+// step per beat - the same per-step easing/bob shape used everywhere else
+// in this file, just parametrized by distance and step count instead of a
+// fixed STEP constant.
+function walkStraight(phaseBeat, steps, totalDist) {
+  const stepLen = totalDist / steps;
+  const seg = Math.min(steps - 1, Math.floor(phaseBeat));
+  const t = phaseBeat - seg;
+  const et = easeInOut(t);
+  return { dist: (seg + et) * stepLen, bob: Math.sin(Math.PI * et) };
+}
+
+function applyPassThru(axis, localBeat) {
+  dancers.forEach(dancer => {
+    const dancerAxis = Math.abs(dancer.forwardVec.x) < 1e-6 ? 'NS' : 'EW';
+    if (dancerAxis !== axis) {
+      dancer.root.position.set(dancer.home.x, dancer.home.y, dancer.home.z);
+      dancer.root.rotation.y = dancer.homeFacing;
+      return;
+    }
+
+    const D = dancer.passDist;
+    const crossing = D / 2;
+    const outEnd = PASS_CROSS_STEPS;
+    const turn1End = outEnd + PASS_TURN_BEATS;
+    const backEnd = turn1End + PASS_CROSS_STEPS;
+
+    let x, z, bob = 0, facing;
+
+    if (localBeat < outEnd) {
+      // Phase 1: the real move - straight across, passing right
+      // shoulders, facing never changes.
+      const walk = walkStraight(localBeat, PASS_CROSS_STEPS, D);
+      const bump = Math.max(0, 1 - Math.abs(walk.dist - crossing) / PASS_BUMP_WIDTH);
+      x = dancer.home.x + dancer.forwardVec.x * walk.dist + dancer.rightVec.x * PASS_SIDE_OFFSET * bump;
+      z = dancer.home.z + dancer.forwardVec.z * walk.dist + dancer.rightVec.z * PASS_SIDE_OFFSET * bump;
+      bob = walk.bob;
+      facing = dancer.homeFacing;
+    } else if (localBeat < turn1End) {
+      // Phase 2 (demo only): turn in place at the far spot, back to back,
+      // to face back toward the square.
+      const et = easeInOut(localBeat - outEnd);
+      x = dancer.home.x + dancer.forwardVec.x * D;
+      z = dancer.home.z + dancer.forwardVec.z * D;
+      bob = Math.sin(Math.PI * et) * 0.4;
+      facing = angleLerpShort(dancer.homeFacing, dancer.homeFacing + Math.PI, et);
+    } else if (localBeat < backEnd) {
+      // Phase 3 (demo only): walk home the same way, passing right
+      // shoulders again - "right" is now -rightVec, since facing has
+      // turned 180 degrees.
+      const segBeat = localBeat - turn1End;
+      const walk = walkStraight(segBeat, PASS_CROSS_STEPS, D);
+      const traveled = D - walk.dist;
+      const bump = Math.max(0, 1 - Math.abs(traveled - crossing) / PASS_BUMP_WIDTH);
+      x = dancer.home.x + dancer.forwardVec.x * traveled - dancer.rightVec.x * PASS_SIDE_OFFSET * bump;
+      z = dancer.home.z + dancer.forwardVec.z * traveled - dancer.rightVec.z * PASS_SIDE_OFFSET * bump;
+      bob = walk.bob;
+      facing = dancer.homeFacing + Math.PI;
+    } else {
+      // Phase 4 (demo only): turn back to ready, home and facing in.
+      const et = easeInOut(localBeat - backEnd);
+      x = dancer.home.x;
+      z = dancer.home.z;
+      bob = Math.sin(Math.PI * et) * 0.4;
+      facing = angleLerpShort(dancer.homeFacing + Math.PI, dancer.homeFacing, et);
+    }
+
+    dancer.root.position.x = x;
+    dancer.root.position.z = z;
+    dancer.root.position.y = dancer.home.y + bob * BOB_HEIGHT;
+    dancer.root.rotation.y = facing;
+  });
+}
+
+function restDancerAtHome(dancer) {
+  dancer.root.position.set(dancer.home.x, dancer.home.y, dancer.home.z);
+  dancer.root.rotation.y = dancer.homeFacing;
+}
+
+// applyRightLeftSwing: "a couple turns to face each other, turns 360
+// degrees in place, then turns back to face center." Structurally this is
+// the same shape as Allemande Right - orbit the couple's own shared
+// midpoint (doBaseAngle/doRadius/couple.mid) while continuously facing
+// the partner, since the couple stays connected the whole way around
+// rather than passing through - grouped by couples[] indices like
+// forwardAndBack/dosado so it can run for a single couple, Heads, Sides,
+// or all four.
+const SWING_TURN_BEATS = 1;
+const SWING_ORBIT_BEATS = 6;
+const SWING_ORBIT_STEPS = 6;
+const SWING_TOTAL_BEATS = SWING_TURN_BEATS * 2 + SWING_ORBIT_BEATS; // 8
+
+function applyRightLeftSwing(coupleIndices, localBeat) {
+  const active = new Set(coupleIndices);
+  for (let i = 0; i < 4; i++) {
+    if (!active.has(i)) { restAtHome(i); continue; }
+    const couple = couples[i];
+    coupleDancers[i].forEach(dancer => {
+      const facePartnerAngle = dancer.doBaseAngle + Math.PI;
+
+      if (localBeat < SWING_TURN_BEATS) {
+        const et = easeInOut(localBeat / SWING_TURN_BEATS);
+        dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+        dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, facePartnerAngle, et);
+      } else if (localBeat < SWING_TURN_BEATS + SWING_ORBIT_BEATS) {
+        const segBeat = localBeat - SWING_TURN_BEATS;
+        const seg = Math.min(SWING_ORBIT_STEPS - 1, Math.floor(segBeat));
+        const t = segBeat - seg;
+        const et = easeInOut(t);
+        const sweep = (seg + et) * (Math.PI * 2 / SWING_ORBIT_STEPS);
+        const angle = dancer.doBaseAngle + sweep;
+        dancer.root.position.x = couple.mid.x + dancer.doRadius * Math.sin(angle);
+        dancer.root.position.z = couple.mid.z + dancer.doRadius * Math.cos(angle);
+        dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+        dancer.root.rotation.y = angle + Math.PI;
+      } else {
+        const et = easeInOut(localBeat - SWING_TURN_BEATS - SWING_ORBIT_BEATS);
+        dancer.root.position.set(dancer.home.x, dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4, dancer.home.z);
+        dancer.root.rotation.y = angleLerpShort(facePartnerAngle, dancer.homeFacing, et);
+      }
+    });
+  }
+}
+
+// applyHalfSashay: partners sidestep to swap places WITHOUT turning or
+// changing which direction they face the whole time - the Right-side
+// dancer (dancer.sashaySide - works out to Follower on this grid) slides
+// in front, the Left-side dancer (Leader) slides behind, so they clear
+// each other without colliding at the midpoint. Then the Return does the
+// same slide in reverse, back to place - built into the same call as a
+// "there and back," the same convention forwardAndBack already uses.
+const SASHAY_STEPS = 3;
+const SASHAY_PAUSE_BEATS = 1;
+const SASHAY_BUMP = 0.75; // how far the right-side/left-side dancers bow forward/back while crossing
+const SASHAY_TOTAL_BEATS = SASHAY_STEPS * 2 + SASHAY_PAUSE_BEATS * 2; // 8
+
+// sashayProgress: t eases from 0 to 1 across `steps` beats, one sideways
+// step per beat - same per-step easing/bob shape used everywhere else in
+// this file.
+function sashayProgress(phaseBeat, steps) {
+  const seg = Math.min(steps - 1, Math.floor(phaseBeat));
+  const t = phaseBeat - seg;
+  const et = easeInOut(t);
+  return { t: (seg + et) / steps, bob: Math.sin(Math.PI * et) };
+}
+
+function applyHalfSashay(coupleIndices, localBeat) {
+  const active = new Set(coupleIndices);
+  const overEnd = SASHAY_STEPS;
+  const pause1End = overEnd + SASHAY_PAUSE_BEATS;
+  const backEnd = pause1End + SASHAY_STEPS;
+
+  for (let i = 0; i < 4; i++) {
+    if (!active.has(i)) { restAtHome(i); continue; }
+    coupleDancers[i].forEach(dancer => {
+      const partner = coupleDancers[i][0] === dancer ? coupleDancers[i][1] : coupleDancers[i][0];
+      const sideSign = dancer.sashaySide === 'right' ? 1 : -1;
+
+      let t, bob;
+      if (localBeat < overEnd) {
+        const p = sashayProgress(localBeat, SASHAY_STEPS);
+        t = p.t; bob = p.bob;
+      } else if (localBeat < pause1End) {
+        t = 1; bob = 0;
+      } else if (localBeat < backEnd) {
+        const p = sashayProgress(localBeat - pause1End, SASHAY_STEPS);
+        t = 1 - p.t; bob = p.bob;
+      } else {
+        t = 0; bob = 0;
+      }
+
+      const lx = dancer.home.x + (partner.home.x - dancer.home.x) * t;
+      const lz = dancer.home.z + (partner.home.z - dancer.home.z) * t;
+      const bump = Math.sin(Math.PI * t) * SASHAY_BUMP * sideSign;
+
+      dancer.root.position.x = lx + dancer.forwardVec.x * bump;
+      dancer.root.position.z = lz + dancer.forwardVec.z * bump;
+      dancer.root.position.y = dancer.home.y + bob * BOB_HEIGHT;
+      dancer.root.rotation.y = dancer.homeFacing; // never changes, per the description
+    });
+  }
+}
+
+// applyStar: Men's or Women's (Leader/Follower) R/L Star - the four
+// same-role dancers walk in to a small shared circle near the grid's
+// center, circle it together CW or CCW, then walk back out - the return
+// built into the same call. Same 3-phase "blend position during the
+// turn" shape Promenade uses, centered on the grid's origin at a much
+// tighter radius instead of each couple's own lane.
+const STAR_RADIUS = 1.8;
+const STAR_TURN_BEATS = 2;
+const STAR_CIRCLE_BEATS = 6;
+const STAR_CIRCLE_STEPS = 6;
+const STAR_TOTAL_BEATS = STAR_TURN_BEATS * 2 + STAR_CIRCLE_BEATS; // 10
+
+function applyStar(role, dir, localBeat) {
+  dancers.forEach(dancer => {
+    if (dancer.role !== role) { restDancerAtHome(dancer); return; }
+
+    const tangentFacing = dancer.promBaseAngle + dir * (Math.PI / 2);
+
+    if (localBeat < STAR_TURN_BEATS) {
+      const et = easeInOut(localBeat / STAR_TURN_BEATS);
+      const sx = STAR_RADIUS * Math.sin(dancer.promBaseAngle), sz = STAR_RADIUS * Math.cos(dancer.promBaseAngle);
+      dancer.root.position.x = dancer.home.x + (sx - dancer.home.x) * et;
+      dancer.root.position.z = dancer.home.z + (sz - dancer.home.z) * et;
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4;
+      dancer.root.rotation.y = angleLerpShort(dancer.homeFacing, tangentFacing, et);
+    } else if (localBeat < STAR_TURN_BEATS + STAR_CIRCLE_BEATS) {
+      const segBeat = localBeat - STAR_TURN_BEATS;
+      const seg = Math.min(STAR_CIRCLE_STEPS - 1, Math.floor(segBeat));
+      const t = segBeat - seg;
+      const et = easeInOut(t);
+      const sweep = (seg + et) * (Math.PI * 2 / STAR_CIRCLE_STEPS);
+      const angle = dancer.promBaseAngle + dir * sweep;
+      dancer.root.position.x = STAR_RADIUS * Math.sin(angle);
+      dancer.root.position.z = STAR_RADIUS * Math.cos(angle);
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT;
+      dancer.root.rotation.y = angle + dir * (Math.PI / 2);
+    } else {
+      const et = easeInOut((localBeat - STAR_TURN_BEATS - STAR_CIRCLE_BEATS) / STAR_TURN_BEATS);
+      const ex = STAR_RADIUS * Math.sin(dancer.promBaseAngle), ez = STAR_RADIUS * Math.cos(dancer.promBaseAngle);
+      dancer.root.position.x = ex + (dancer.home.x - ex) * et;
+      dancer.root.position.z = ez + (dancer.home.z - ez) * et;
+      dancer.root.position.y = dancer.home.y + Math.sin(Math.PI * et) * BOB_HEIGHT * 0.4;
+      dancer.root.rotation.y = angleLerpShort(tangentFacing, dancer.homeFacing, et);
+    }
+  });
+}
+
+// --- Tempo: square dance music runs ~120-130 BPM in 4/4 time, and basic
+// calls take 4 or 8 beats, landing on grid positions exactly on the
+// downbeat. forwardAndBack/dosado use one couple's 8-beat slot; circle
+// left/right and right-and-left-grand use everybody at once across a
+// longer 16-beat slot (double length, since they cover a full lap of the
+// floor instead of one couple's step). ---
+const BPM = 126;
+const beatDuration = 60 / BPM; // seconds per beat
+let beatClock = 0;
+
+// Named couple groups, since forwardAndBack/dosado/rightLeftSwing/halfSashay
+// run on an arbitrary set of couples at once rather than always one at a
+// time. Indices match the couples[] array: 0=North, 1=South, 2=West,
+// 3=East. Heads/Sides use the same North-South / West-East split as Pass
+// Thru's NS/EW axes.
+const GROUP = {
+  ALL: [0, 1, 2, 3],
+  HEADS: [0, 1],
+  SIDES: [2, 3]
+};
+
+// =====================================================================
+// GENERATIVE ENGINE: this is the whole point of the piece - it runs
+// forever, unattended, with controlled randomness giving it variety
+// instead of ever repeating the exact same sequence twice.
+//
+// The 10-movement library is registered below as MOVEMENTS[0..9]. Each
+// entry has a build() that returns one or more PROGRAM entries (a
+// "movement" can expand to more than one entry - Pass Thru always plays
+// Heads then Sides back to back). Where a movement has multiple named
+// variations (Allemande Left/Right, Circle Left/Right, the four Star
+// combinations), build() makes the random choice itself - a coin flip
+// (or two, for Star) - and returns just the chosen variant, so every
+// caller of build() gets one concrete, playable entry without needing to
+// know a choice was even made.
+//
+// Every one of these 10 movements returns all dancers to their exact
+// home position and facing by the time it ends (the discipline this
+// whole project has been built around), which is what makes it safe to
+// shuffle them into ANY order and still have it read as a real square
+// dance - no movement depends on a particular formation left behind by
+// whatever played before it.
+// =====================================================================
+const MOVEMENTS = [
+  { // 0 - always played first, the "reset to attention" opener
+    build: () => [
+      { call: 'forwardAndBack', couples: GROUP.ALL, beats: 8,
+        label: 'Forward and Back — all four couples' }
+    ]
+  },
+  { // 1 - Dosado
+    build: () => [
+      { call: 'dosado', couples: GROUP.ALL, beats: 8,
+        label: 'Dosado — all four couples' }
+    ]
+  },
+  { // 2 - Allemande: coin flip between Left (corner) and Right (partner)
+    build: () => {
+      if (Math.random() < 0.5) {
+        return [{ call: 'allemandeLeft', beats: ALL_TOTAL_BEATS,
+          label: 'Allemande Left — turn your corner' }];
+      }
+      return [{ call: 'allemandeRight', beats: ALLR_TOTAL_BEATS,
+        label: 'Allemande Right — turn your partner' }];
+    }
+  },
+  { // 3 - Circle: coin flip between Left and Right
+    build: () => {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      return [{ call: 'circleLeftRight', dir, beats: CIRCLE_TOTAL_BEATS,
+        label: dir === 1 ? 'Circle Left' : 'Circle Right' }];
+    }
+  },
+  { // 4 - Promenade
+    build: () => [
+      { call: 'promenade', beats: PROM_TOTAL_BEATS,
+        label: 'Promenade — side by side, once around' }
+    ]
+  },
+  { // 5 - Pass Thru: not a variant choice - always Heads then Sides, so
+    // this one movement always expands to two PROGRAM entries in a row.
+    build: () => [
+      { call: 'passThru', axis: 'NS', beats: PASS_TOTAL_BEATS,
+        label: 'Pass Thru — Heads (North/South), right shoulders' },
+      { call: 'passThru', axis: 'EW', beats: PASS_TOTAL_BEATS,
+        label: 'Pass Thru — Sides (East/West), right shoulders' }
+    ]
+  },
+  { // 6 - Right and Left Grand
+    build: () => [
+      { call: 'rightAndLeftGrand', beats: RLG_TOTAL_BEATS,
+        label: 'Right and Left Grand — weaving, alternating hands' }
+    ]
+  },
+  { // 7 - Right Left Swing
+    build: () => [
+      { call: 'rightLeftSwing', couples: GROUP.ALL, beats: SWING_TOTAL_BEATS,
+        label: 'Right Left Swing — all four couples' }
+    ]
+  },
+  { // 8 - Half Sashay with Return
+    build: () => [
+      { call: 'halfSashay', couples: GROUP.ALL, beats: SASHAY_TOTAL_BEATS,
+        label: 'Half Sashay with Return — all four couples' }
+    ]
+  },
+  { // 9 - Star: two coin flips - which role (Men's/Women's) and which
+    // direction (Left/Right) - picking 1 of the 4 combinations.
+    build: () => {
+      const role = Math.random() < 0.5 ? 'Leader' : 'Follower';
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const roleLabel = role === 'Leader' ? "Men's" : "Women's";
+      const dirLabel = dir === 1 ? 'Left' : 'Right';
+      return [{ call: 'star', role, dir, beats: STAR_TOTAL_BEATS,
+        label: roleLabel + ' Star ' + dirLabel + ', with return' }];
+    }
+  }
+];
+
+// shuffle: standard Fisher-Yates, returns a new array (doesn't mutate the
+// one passed in).
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// buildProgram: index 0 (Forward and Back) always plays first "for
+// consistency" - it's the read-everyone's-still-there opener - then the
+// remaining 9 movement indices are shuffled into a fresh, unique order
+// every time this is called. Each movement's build() is invoked in that
+// order (making its own coin-flip variant choice, where it has one) and
+// the results are flattened into one PROGRAM array with cumulative start
+// offsets, same as the fixed program this replaces.
+function buildProgram() {
+  const order = [0, ...shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9])];
+  const entries = [];
+  order.forEach(idx => entries.push(...MOVEMENTS[idx].build()));
+  let acc = 0;
+  entries.forEach(entry => { entry.start = acc; acc += entry.beats; });
+  return { entries, total: acc };
+}
+
+let PROGRAM = [];
+let PROGRAM_TOTAL_BEATS = 0;
+
+// --- Call-sequence dialog: lists the CURRENT generated PROGRAM in order,
+// highlights/scrolls to whichever entry is currently playing, toggles
+// with Ctrl/Cmd-I. Rebuilt from scratch every time a new sequence is
+// generated (see regenerateProgram below), so it always shows exactly
+// what's about to play next, not a fixed reference list. ---
+const callDialog = document.getElementById('callDialog');
+const callListEl = document.getElementById('callList');
+let callRows = [];
+let activeProgramIndex = -1;
+let dialogVisible = true;
+
+function rebuildCallDialog() {
+  callListEl.innerHTML = '';
+  callRows = PROGRAM.map(entry => {
+    const row = document.createElement('div');
+    row.className = 'callRow';
+    row.textContent = entry.label;
+    callListEl.appendChild(row);
+    return row;
+  });
+  activeProgramIndex = -1;
+}
+
+// regenerateProgram: shuffle a brand new sequence, install it as the
+// live PROGRAM, and refresh the dialog to show it. Called once at
+// startup, then again every time the current sequence finishes playing.
+function regenerateProgram() {
+  const built = buildProgram();
+  PROGRAM = built.entries;
+  PROGRAM_TOTAL_BEATS = built.total;
+  rebuildCallDialog();
+}
+regenerateProgram();
+
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+    e.preventDefault();
+    dialogVisible = !dialogVisible;
+    callDialog.style.display = dialogVisible ? 'flex' : 'none';
+  }
+});
+
+function updateSquareDance(dt) {
+  beatClock += dt / beatDuration; // elapsed beats within the current sequence
+
+  // When the current shuffled sequence finishes, generate a fresh one and
+  // roll the clock back into range - keeps beatClock bounded forever
+  // instead of growing without limit across a piece meant to run
+  // indefinitely, and guarantees the next thing played is always a new
+  // Forward and Back opener.
+  while (beatClock >= PROGRAM_TOTAL_BEATS) {
+    beatClock -= PROGRAM_TOTAL_BEATS;
+    regenerateProgram();
+  }
+
+  const cycleBeat = beatClock;
+  let entry = PROGRAM[PROGRAM.length - 1];
+  let entryIndex = PROGRAM.length - 1;
+  for (let i = 0; i < PROGRAM.length; i++) {
+    if (cycleBeat < PROGRAM[i].start + PROGRAM[i].beats) { entry = PROGRAM[i]; entryIndex = i; break; }
+  }
+  const localBeat = cycleBeat - entry.start;
+
+  switch (entry.call) {
+    case 'forwardAndBack': applyForwardAndBack(entry.couples, localBeat); break;
+    case 'dosado': applyDosado(entry.couples, localBeat); break;
+    case 'circleLeftRight': applyCircleLeftRight(entry.dir, localBeat); break;
+    case 'rightAndLeftGrand': applyRightAndLeftGrand(localBeat); break;
+    case 'allemandeLeft': applyAllemandeLeft(localBeat); break;
+    case 'allemandeRight': applyAllemandeRight(localBeat); break;
+    case 'promenade': applyPromenade(localBeat); break;
+    case 'passThru': applyPassThru(entry.axis, localBeat); break;
+    case 'rightLeftSwing': applyRightLeftSwing(entry.couples, localBeat); break;
+    case 'halfSashay': applyHalfSashay(entry.couples, localBeat); break;
+    case 'star': applyStar(entry.role, entry.dir, localBeat); break;
+  }
+
+  if (entryIndex !== activeProgramIndex) {
+    if (activeProgramIndex >= 0) callRows[activeProgramIndex].classList.remove('active');
+    callRows[entryIndex].classList.add('active');
+    callRows[entryIndex].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    activeProgramIndex = entryIndex;
+  }
+
+  const statusEl = document.getElementById('status');
+  statusEl.textContent =
+    entry.label +
+    ' · beat ' + (Math.floor(localBeat) + 1) + '/' + entry.beats +
+    ' · ' + BPM + ' BPM';
+}
+
+// --- Camera: fixed "caller's view", no orbit ---
+// The caller stands on stage, in front of the band, facing the square.
+// By convention Couple 1 (Head) has its back to the music - so the camera
+// sits on Couple 1's home side (North, negative z) looking across the
+// floor toward Couple 3, which puts Couple 1 in the foreground with its
+// back to the viewer, exactly as a real caller would see it. This
+// viewpoint is fixed (no drag/auto-spin); only scroll-to-zoom adjusts the
+// distance along that same fixed line of sight.
+let camDist = 15;
+const camHeight = 11;
+
+function updateCamera() {
+  camera.position.set(0, camHeight, -camDist);
+  camera.lookAt(0, 0.5, 0);
+}
+updateCamera();
+
+renderer.domElement.addEventListener('wheel', e => {
+  camDist += e.deltaY * 0.01;
+  camDist = Math.max(9, Math.min(26, camDist));
+  updateCamera();
+}, { passive: true });
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+let lastTime = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastTime) / 1000, 0.1);
+  lastTime = now;
+
+  dancers.forEach(d => d.update(dt));
+  updateSquareDance(dt);
+
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
